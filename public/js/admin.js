@@ -17,8 +17,9 @@ const MENU = [
   ["users", "👥", "Pengguna"],
   ["reviews", "⭐", "Ulasan", () => reviewTodo()],
   ["inbox", "💬", "Pesan Masuk", () => waiting()],
+  ["reports", "📑", "Laporan"],
 ];
-const VIEWS = { dashboard: aDash, books: aBooks, categories: aCats, loans: aLoans, users: aUsers, reviews: aReviews, inbox: aInbox };
+const VIEWS = { dashboard: aDash, books: aBooks, categories: aCats, loans: aLoans, users: aUsers, reviews: aReviews, inbox: aInbox, reports: aReport };
 
 // Ciutkan / lebarkan sidebar (tanpa argumen = bolak-balik).
 function toggleSidebar(force) {
@@ -78,8 +79,8 @@ function aDash() {
      ["⚠️", L.filter(lateDays).length, "Terlambat"],
      [
        "⏳",
-       L.filter((l) => l.status === "Menunggu").length,
-       "Permintaan Tertunda",
+       L.filter((l) => l.status === "Antre").length,
+       "Anggota Mengantre",
      ],
      ["💬", waiting(), "Pesan Belum Dibalas"],
      [
@@ -273,8 +274,11 @@ function bookForm(id) {
         fr.readAsDataURL(file);
       });
     }
-    if (id) Object.assign(b, f);
-    else db.books.push({ id: Date.now(), img: "", ...f });
+    // Buku lama: kirim selisih stok saja, supaya booking anggota yang terjadi bersamaan tidak tertimpa.
+    if (id) {
+      f.stockDelta = f.stock - b.stock;
+      Object.assign(b, f);
+    } else db.books.push({ id: Date.now(), img: "", ...f });
     await save();
     closeModal();
     flash = id ? "Book updated successfully." : "Book created successfully.";
@@ -288,10 +292,10 @@ async function delBook(id) {
     db.loans.some(
       (l) =>
         l.bookId === id &&
-        ["Dipinjam", "Menunggu", "Siap Diambil"].includes(l.status),
+        ["Dipinjam", "Menunggu", "Siap Diambil", "Antre"].includes(l.status),
     )
   ) {
-    flash = "!Buku masih dipinjam / diajukan, tidak bisa dihapus";
+    flash = "!Buku masih dipinjam / dibooking / diantre, tidak bisa dihapus";
     return aBooks();
   }
   if (confirm("Hapus buku ini?")) {
@@ -332,21 +336,70 @@ async function delCat(i) {
   aCats();
 }
 
-// Tabel peminjaman: tombol aksi berbeda sesuai status (Setujui/Tolak, Sudah Diambil/Batalkan, Kembalikan).
-// Menampilkan durasi hari yang diminta anggota agar pustakawan tahu berapa hari buku dipinjam.
+// Filter tampilan peminjaman: periode (berdasarkan tanggal pinjam/booking), status, dan kata kunci.
+let loanPeriod = "bulan",
+  loanStatus = "",
+  loanQ = "";
+const PERIODE = [
+  ["hari", "Hari ini"],
+  ["bulan", "Bulan ini"],
+  ["tahun", "Tahun ini"],
+  ["semua", "Semua"],
+];
+// Posisi antrean sebuah pinjaman berstatus "Antre" (urut dari yang paling dulu antre).
+const antrePos = (l) =>
+  db.loans
+    .filter((x) => x.status === "Antre" && x.bookId === l.bookId)
+    .sort((a, b) => (a.queuedAt || a.id) - (b.queuedAt || b.id))
+    .indexOf(l) + 1;
+
+// Cek apakah tanggal (YYYY-MM-DD) masuk periode yang dipilih.
+function dalamPeriode(tgl, periode = loanPeriod) {
+  const t = today();
+  const d = String(tgl || "");
+  if (periode === "hari") return d === t;
+  if (periode === "bulan") return d.slice(0, 7) === t.slice(0, 7);
+  if (periode === "tahun") return d.slice(0, 4) === t.slice(0, 4);
+  return true;
+}
+
+// Tabel peminjaman: filter periode & status di atas, ringkasan angka, lalu tabel dengan tombol aksi sesuai status
+// (Sudah Diambil/Batalkan, Kembalikan). Menampilkan durasi hari agar pustakawan tahu berapa hari buku dipinjam.
 function aLoans() {
+  const nama = (l) => (db.users.find((x) => x.id === l.userId) || {}).name || "";
+  const judul = (l) => (db.books.find((x) => x.id === l.bookId) || {}).title || "";
+  const q = loanQ.trim().toLowerCase();
+  const dalam = db.loans.filter((l) => dalamPeriode(l.date));
+  const list = dalam
+    .filter((l) => !loanStatus || l.status === loanStatus)
+    .filter(
+      (l) =>
+        !q ||
+        nama(l).toLowerCase().includes(q) ||
+        judul(l).toLowerCase().includes(q),
+    )
+    .slice()
+    .reverse();
+  const hit = (st) => dalam.filter((l) => l.status === st).length;
+  const label = (PERIODE.find((x) => x[0] === loanPeriod) || [])[1];
   $("#main").innerHTML =
     `${flashHTML()}<div class="banner grad"><div><h2>🔄 Peminjaman</h2><p>Konfirmasi buku diambil, batalkan booking, dan proses pengembalian (denda ${rp(DENDA_PER_HARI)}/hari, batas pengambilan ${db.pickupDays} hari setelah booking)</p></div></div>
+  <div class="chips" style="margin:0 0 14px">${PERIODE.map(([k, t]) => `<button class="chip ${k === loanPeriod ? "on" : ""}" onclick="loanPeriod='${k}';aLoans()">${t}</button>`).join("")}</div>
+  <div class="cards" style="margin:0 0 18px">
+    <div class="card stat"><b>${dalam.length}</b><span>Total ${label}</span></div>
+    <div class="card stat"><b>${hit("Siap Diambil")}</b><span>Menunggu Diambil</span></div>
+    <div class="card stat"><b>${hit("Dipinjam")}</b><span>Sedang Dipinjam</span></div>
+    <div class="card stat"><b>${hit("Dikembalikan")}</b><span>Dikembalikan</span></div>
+    <div class="card stat"><b>${rp(dalam.reduce((s, l) => s + fine(l), 0))}</b><span>Denda</span></div>
+  </div>
+  <div class="row"><input id="lq" placeholder="Cari nama peminjam atau judul buku" value="${esc(loanQ)}"><select id="lst"><option value="">Semua Status</option>${["Siap Diambil", "Dipinjam", "Dikembalikan", "Antre", "Antrean Dibatalkan", "Booking Kedaluwarsa", "Menunggu", "Ditolak"].map((x) => `<option ${x === loanStatus ? "selected" : ""}>${x}</option>`).join("")}</select></div>
   <table><tr><th>Peminjam</th><th>Buku</th><th>Durasi</th><th>Pinjam</th><th>Kembali / Batas Ambil</th><th>Status</th><th>Denda</th><th>Aksi</th></tr>
   ${
-    db.loans
-      .slice()
-      .reverse()
+    list
       .map((l) => {
-        // Ambil data peminjam dan buku dari memori
         const u = db.users.find((x) => x.id === l.userId) || {},
           b = db.books.find((x) => x.id === l.bookId) || {};
-        // Tombol aksi disesuaikan dengan status terkini peminjaman
+        // Tombol aksi disesuaikan dengan status terkini peminjaman.
         const act =
           l.status === "Menunggu"
             ? `<button class="btn sm green" onclick="loanAct(${l.id},'ok')">Setujui</button> <button class="btn sm red" onclick="loanAct(${l.id},'no')">Tolak</button>`
@@ -354,61 +407,52 @@ function aLoans() {
               ? `<button class="btn sm" onclick="loanAct(${l.id},'ret')">Kembalikan</button>`
               : l.status === "Siap Diambil"
                 ? `<button class="btn sm green" onclick="loanAct(${l.id},'take')">Sudah Diambil</button> <button class="btn sm red" onclick="loanAct(${l.id},'cancel')">Batalkan</button>`
-                : "-";
-        // Tampilkan baris: durasi memuat l.days (default 7 hari jika data belum tercatat)
-        return `<tr><td>${esc(u.name)}</td><td>${esc(b.title)}</td><td><b>${l.days || 7}</b> hari</td><td>${l.date}</td><td>${l.status === "Siap Diambil" ? "Ambil sebelum " + l.pickupBy : ["Menunggu", "Ditolak", "Booking Kedaluwarsa"].includes(l.status) ? "-" : l.due}</td><td>${statusTag(l)}</td><td>${fine(l) ? rp(fine(l)) : "-"}</td><td>${act}</td></tr>`;
+                : l.status === "Antre"
+                  ? `<small>Antrean ke-${antrePos(l)}</small> <button class="btn sm red" onclick="if(confirm('Keluarkan anggota ini dari antrean?'))loanAct(${l.id},'leave')">Keluarkan</button>`
+                  : "-";
+        return `<tr><td>${esc(u.name)}</td><td>${esc(b.title)}</td><td><b>${l.days || 7}</b> hari</td><td>${l.date}</td><td>${l.status === "Siap Diambil" ? "Ambil sebelum " + l.pickupBy : ["Menunggu", "Ditolak", "Booking Kedaluwarsa", "Antre", "Antrean Dibatalkan"].includes(l.status) ? "-" : l.due}</td><td>${statusTag(l)}</td><td>${fine(l) ? rp(fine(l)) : "-"}</td><td>${act}</td></tr>`;
       })
-      .join("") || `<tr><td colspan="8">Belum ada peminjaman.</td></tr>`
+      .join("") ||
+    `<tr><td colspan="8">Tidak ada peminjaman untuk ${label.toLowerCase()}${loanStatus || q ? " dengan filter ini" : ""}.</td></tr>`
   }</table>`;
+  $("#lst").onchange = (e) => {
+    loanStatus = e.target.value;
+    aLoans();
+  };
+  // Pencarian: render ulang tabel lalu kembalikan fokus ke kolom cari.
+  $("#lq").oninput = (e) => {
+    loanQ = e.target.value;
+    const pos = e.target.selectionStart;
+    aLoans();
+    const el = $("#lq");
+    el.focus();
+    el.setSelectionRange(pos, pos);
+  };
 }
 
-// Proses aksi admin pada peminjaman, mengubah status dan stok buku.
+// Proses aksi admin pada peminjaman. Stok dan status diubah di server (/api/loan-action)
+// supaya tidak bentrok dengan booking/antrean anggota yang terjadi bersamaan.
+const LOAN_MSG = {
+  ok: "Booking disetujui",
+  no: "Peminjaman ditolak",
+  take: "Buku diambil, masa pinjam dimulai",
+  cancel: "Booking dibatalkan (kedaluwarsa)",
+  ret: "Buku dikembalikan",
+  leave: "Anggota dikeluarkan dari antrean",
+};
 async function loanAct(id, a) {
-  const l = db.loans.find((x) => x.id === id);
-  if (!l) return aLoans();
-  const b = db.books.find((x) => x.id === l.bookId);
-  // Disetujui → stok dipesan, anggota wajib mengambil sebelum batas waktu
-  if (a === "ok") {
-    if (l.status !== "Menunggu") return aLoans();
-    if (!b || b.stock < 1) {
-      flash = "!Stok buku habis";
-      return aLoans();
-    }
-    b.stock--;
-    l.status = "Siap Diambil";
-    l.pickupBy = today(db.pickupDays);
-    flash = "Booking disetujui, batas pengambilan " + l.pickupBy;
+  try {
+    db = await api("/api/loan-action", { id, a });
+    me = currentUser();
+    const l = db.loans.find((x) => x.id === id);
+    flash =
+      LOAN_MSG[a] +
+      (a === "ret" && l && l.fine ? ", denda " + rp(l.fine) : "") +
+      (a === "ok" && l ? ", batas pengambilan " + l.pickupBy : "");
+  } catch (e) {
+    flash = "!" + e.message;
+    await loadState().catch(() => {});
   }
-  // Ditolak → status jadi "Ditolak".
-  if (a === "no") {
-    if (l.status !== "Menunggu") return aLoans();
-    l.status = "Ditolak";
-    flash = "Peminjaman ditolak";
-  }
-  // Buku sudah diambil → mulai dipinjam, tanggal pinjam & kembali dihitung dari hari ini.
-  if (a === "take") {
-    if (l.status !== "Siap Diambil") return aLoans();
-    l.status = "Dipinjam";
-    l.date = today();
-    l.due = today(l.days || 7);
-    flash = "Buku diambil, masa pinjam dimulai";
-  }
-  // Booking dibatalkan admin → kedaluwarsa, stok dikembalikan.
-  if (a === "cancel") {
-    if (l.status !== "Siap Diambil") return aLoans();
-    l.status = "Booking Kedaluwarsa";
-    if (b) b.stock++;
-    flash = "Booking dibatalkan (kedaluwarsa)";
-  }
-  // Buku dikembalikan → denda dicatat, stok bertambah lagi.
-  if (a === "ret") {
-    if (l.status !== "Dipinjam") return aLoans();
-    l.fine = fine(l);
-    l.status = "Dikembalikan";
-    if (b) b.stock++;
-    flash = "Buku dikembalikan" + (l.fine ? ", denda " + rp(l.fine) : "");
-  }
-  await save();
   aLoans();
 }
 
@@ -447,21 +491,11 @@ async function toggleUser(id) {
   aUsers();
 }
 
-// Hapus pengguna: kembalikan stok buku yang masih dipegang, lalu hapus data & pinjamannya.
+// Hapus pengguna (stok buku yang dipegang dikembalikan oleh server).
 async function delUser(id) {
   if (confirm("Hapus pengguna?")) {
-    db.loans
-      .filter(
-        (l) =>
-          l.userId === id &&
-          (l.status === "Dipinjam" || l.status === "Siap Diambil"),
-      )
-      .forEach((l) => {
-        const b = db.books.find((x) => x.id === l.bookId);
-        if (b) b.stock++;
-      });
+    // Server yang mengembalikan stok buku yang dipegang dan menghapus pinjamannya.
     db.users = db.users.filter((u) => u.id !== id);
-    db.loans = db.loans.filter((l) => l.userId !== id);
     await save();
     aUsers();
   }
@@ -764,3 +798,141 @@ function render() {
 // Render ulang saat hash URL berubah.
 window.addEventListener("hashchange", render);
 boot();
+
+// ===== Laporan =====
+// Ringkasan kinerja perpustakaan per periode, tren 12 bulan, buku & anggota teratas,
+// buku yang paling banyak diantre (bahan pertimbangan menambah stok), dan ekspor CSV.
+let repPeriod = "bulan";
+// Status yang dihitung sebagai transaksi peminjaman (antrean & pengajuan yang ditolak tidak dihitung).
+const TRX = ["Siap Diambil", "Dipinjam", "Dikembalikan", "Booking Kedaluwarsa"];
+const BULAN = ["Jan", "Feb", "Mar", "Apr", "Mei", "Jun", "Jul", "Agu", "Sep", "Okt", "Nov", "Des"];
+
+// Kelompokkan & hitung: kembalikan [[kunci, jumlah, daftar], ...] urut dari terbanyak.
+function hitungPer(list, key) {
+  const m = new Map();
+  list.forEach((l) => {
+    const k = key(l);
+    if (!m.has(k)) m.set(k, []);
+    m.get(k).push(l);
+  });
+  return [...m].map(([k, ls]) => [k, ls.length, ls]).sort((a, b) => b[1] - a[1]);
+}
+const persen = (a, b) => (b ? Math.round((a / b) * 100) + "%" : "-");
+
+function aReport() {
+  const semua = db.loans.filter((l) => dalamPeriode(l.date, repPeriod));
+  const trx = semua.filter((l) => TRX.includes(l.status));
+  const kembali = trx.filter((l) => l.status === "Dikembalikan");
+  const tepat = kembali.filter((l) => !l.fine).length;
+  const selesai = trx.filter((l) => l.status !== "Siap Diambil");
+  const hangus = trx.filter((l) => l.status === "Booking Kedaluwarsa").length;
+  const anggota = new Set(trx.map((l) => l.userId)).size;
+  const label = (PERIODE.find((x) => x[0] === repPeriod) || [])[1];
+  const buku = (id) => db.books.find((b) => b.id === id) || { title: "(buku dihapus)", cat: "-" };
+  const orang = (id) => db.users.find((u) => u.id === id) || { name: "(akun dihapus)" };
+
+  const topBuku = hitungPer(trx, (l) => l.bookId).slice(0, 10);
+  const topAnggota = hitungPer(trx, (l) => l.userId).slice(0, 5);
+  const perKat = hitungPer(trx, (l) => buku(l.bookId).cat);
+  const maxKat = perKat.length ? perKat[0][1] : 1;
+  const diantre = Object.entries(db.queue || {})
+    .map(([id, n]) => [buku(+id), n])
+    .filter(([, n]) => n > 0)
+    .sort((a, b) => b[1] - a[1]);
+
+  const kartu = [
+    ["📦", trx.length, "Transaksi " + label],
+    ["👥", anggota, "Anggota Meminjam"],
+    ["✅", persen(tepat, kembali.length), `Kembali Tepat Waktu (${tepat}/${kembali.length})`],
+    ["⌛", persen(hangus, selesai.length), "Booking Tidak Diambil"],
+    ["💰", rp(trx.reduce((s, l) => s + fine(l), 0)), "Denda"],
+    ["⏳", diantre.reduce((s, [, n]) => s + n, 0), "Sedang Mengantre"],
+  ];
+  const kosong = (n) => `<tr><td colspan="${n}">Belum ada data untuk ${label.toLowerCase()}.</td></tr>`;
+
+  $("#main").innerHTML =
+    `${flashHTML()}<div class="banner grad"><div><h2>📑 Laporan</h2><p>Ringkasan peminjaman, buku terpopuler, dan kebutuhan stok</p></div><button class="btn out" onclick="exportCSV()">⬇ Ekspor CSV</button></div>
+  <div class="chips" style="margin:0 0 14px">${PERIODE.map(([k, t]) => `<button class="chip ${k === repPeriod ? "on" : ""}" onclick="repPeriod='${k}';aReport()">${t}</button>`).join("")}</div>
+  <div class="cards" style="margin:0 0 20px">${kartu.map(([i, v, t]) => `<div class="card stat">${i}<b>${v}</b><span>${t}</span></div>`).join("")}</div>
+  <div class="card" style="margin-bottom:20px">
+    <h3 style="margin-bottom:14px">📈 Tren Peminjaman 12 Bulan Terakhir</h3>
+    <div style="position:relative;height:240px;width:100%"><canvas id="rch"></canvas></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:20px;margin-bottom:20px">
+    <div class="card"><h3 style="margin-bottom:12px">🏆 Buku Terpopuler</h3>
+      <table><tr><th>#</th><th>Judul</th><th>Dipinjam</th><th>Stok</th></tr>
+      ${topBuku.map(([id, n], i) => { const b = buku(id); return `<tr><td>${i + 1}</td><td><b>${esc(b.title)}</b><br><small>${esc(b.cat)}</small></td><td>${n}×</td><td>${b.stock ?? "-"}</td></tr>`; }).join("") || kosong(4)}</table></div>
+    <div class="card"><h3 style="margin-bottom:12px">🙋 Anggota Teraktif</h3>
+      <table><tr><th>#</th><th>Nama</th><th>Pinjam</th><th>Denda</th></tr>
+      ${topAnggota.map(([id, n, ls], i) => `<tr><td>${i + 1}</td><td>${esc(orang(id).name)}</td><td>${n}×</td><td>${rp(ls.reduce((s, l) => s + fine(l), 0))}</td></tr>`).join("") || kosong(4)}</table></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:20px">
+    <div class="card"><h3 style="margin-bottom:12px">🏷 Peminjaman per Kategori</h3>
+      ${perKat.map(([k, n]) => `<div style="margin:0 0 10px"><div style="display:flex;justify-content:space-between;font-size:13px"><span>${esc(k)}</span><b>${n} (${persen(n, trx.length)})</b></div>
+        <div style="height:8px;border-radius:8px;background:var(--bd);overflow:hidden"><div style="height:100%;width:${(n / maxKat) * 100}%;background:linear-gradient(120deg,var(--p),var(--p2))"></div></div></div>`).join("") || `<p class="txt">Belum ada data untuk ${label.toLowerCase()}.</p>`}</div>
+    <div class="card"><h3 style="margin-bottom:4px">📚 Buku Paling Banyak Diantre</h3>
+      <p class="txt" style="margin-bottom:12px"><small>Kondisi saat ini. Buku dengan antrean panjang layak ditambah stoknya.</small></p>
+      <table><tr><th>Judul</th><th>Antrean</th><th>Stok</th></tr>
+      ${diantre.map(([b, n]) => `<tr><td><b>${esc(b.title)}</b></td><td><span class="tag warn">${n} orang</span></td><td>${b.stock ?? "-"}</td></tr>`).join("") || `<tr><td colspan="3">Tidak ada antrean saat ini.</td></tr>`}</table></div>
+  </div>`;
+
+  // Grafik tren: jumlah transaksi per bulan, 12 bulan terakhir sampai bulan ini.
+  const now = new Date(today());
+  const bulan = [...Array(12)].map((_, i) => {
+    const d = new Date(now.getFullYear(), now.getMonth() - 11 + i, 1);
+    return [d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0"), BULAN[d.getMonth()] + " " + String(d.getFullYear()).slice(2)];
+  });
+  const data = bulan.map(([k]) => db.loans.filter((l) => TRX.includes(l.status) && String(l.date).slice(0, 7) === k).length);
+  if (window._repChart) window._repChart.destroy();
+  window._repChart = null;
+  if (typeof Chart === "undefined") {
+    const box = $("#rch").parentElement;
+    box.style.height = "auto";
+    box.innerHTML = `<div class="alert err" style="margin:0">⚠️ Grafik tidak dapat ditampilkan karena library Chart.js gagal dimuat.</div>`;
+    return;
+  }
+  const ctx = $("#rch").getContext("2d");
+  const grad = ctx.createLinearGradient(0, 0, 0, 220);
+  grad.addColorStop(0, "rgba(91, 91, 214, 0.35)");
+  grad.addColorStop(1, "rgba(91, 91, 214, 0)");
+  window._repChart = new Chart(ctx, {
+    type: "line",
+    data: {
+      labels: bulan.map((b) => b[1]),
+      datasets: [{ label: "Transaksi", data, borderColor: "#5b5bd6", backgroundColor: grad, fill: true, tension: 0.35, pointRadius: 4, pointBackgroundColor: "#5b5bd6" }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false }, tooltip: { displayColors: false, callbacks: { label: (i) => ` ${i.parsed.y} transaksi` } } },
+      scales: { x: { grid: { display: false } }, y: { beginAtZero: true, ticks: { precision: 0 } } },
+    },
+  });
+}
+
+// Ekspor data peminjaman pada periode laporan ke CSV (pemisah ";" agar langsung rapi di Excel berbahasa Indonesia).
+function exportCSV() {
+  const rows = db.loans
+    .filter((l) => dalamPeriode(l.date, repPeriod))
+    .slice()
+    .sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  if (!rows.length) {
+    flash = "!Tidak ada data peminjaman pada periode ini";
+    return aReport();
+  }
+  const sel = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const head = ["Tanggal", "Peminjam", "NIM", "Judul Buku", "ISBN", "Kategori", "Durasi (hari)", "Jatuh Tempo", "Status", "Denda (Rp)"];
+  const body = rows.map((l) => {
+    const u = db.users.find((x) => x.id === l.userId) || {};
+    const b = db.books.find((x) => x.id === l.bookId) || {};
+    return [l.date, u.name, u.nim, b.title, b.isbn, b.cat, l.days || 7, l.status === "Dipinjam" || l.status === "Dikembalikan" ? l.due : "", l.status, fine(l)];
+  });
+  const csv = "﻿" + [head, ...body].map((r) => r.map(sel).join(";")).join("\r\n");
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  a.download = `laporan-peminjaman-${repPeriod}-${today()}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}

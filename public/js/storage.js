@@ -134,6 +134,8 @@ const STATUS_CLS = {
   Dikembalikan: "ok",
   Ditolak: "bad",
   "Booking Kedaluwarsa": "bad",
+  Antre: "warn",
+  "Antrean Dibatalkan": "bad",
 };
 
 // Hitung berapa hari buku yang sedang dipinjam sudah lewat tanggal kembali.

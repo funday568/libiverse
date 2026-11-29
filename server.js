@@ -17,6 +17,7 @@ const PUBLIC = path.join(ROOT, "public");
 const DATA_FILE = path.join(ROOT, "data.json");
 const SESSION_FILE = path.join(ROOT, "sessions.json");
 const MAKS_PINJAM_AKTIF = 3;
+const DENDA_PER_HARI = 1000; // denda keterlambatan per buku per hari (sama dengan storage.js)
 
 // Baca file .env sederhana (KUNCI=nilai) tanpa library tambahan.
 try {
@@ -233,7 +234,126 @@ function expireBookings() {
       changed = true;
     }
   });
+  if (promoteQueue()) changed = true;
   if (changed) persist();
+}
+
+// ---------- Antrean buku habis ----------
+// Anggota bisa antre saat stok 0. Begitu stok tersedia lagi (buku dikembalikan, booking batal/kedaluwarsa,
+// atau admin menambah stok), anggota yang paling dulu antre otomatis mendapat booking "Siap Diambil".
+const queueOf = (bookId) =>
+  db.loans
+    .filter((l) => l.status === "Antre" && l.bookId === bookId)
+    .sort((a, b) => (a.queuedAt || a.id) - (b.queuedAt || b.id));
+
+function promoteQueue() {
+  let changed = false;
+  for (const b of db.books) {
+    if (b.stock < 1) continue;
+    for (const l of queueOf(b.id)) {
+      if (b.stock < 1) break;
+      const owner = db.users.find((x) => x.id === l.userId);
+      if (!owner || owner.active === false) {
+        l.status = "Antrean Dibatalkan";
+        changed = true;
+        continue;
+      }
+      b.stock--;
+      l.status = "Siap Diambil";
+      l.date = today();
+      l.due = today(l.days || 7);
+      l.pickupBy = today(BATAS_AMBIL_HARI);
+      l.fromQueue = true;
+      changed = true;
+    }
+  }
+  return changed;
+}
+
+// Masuk antrean: hanya untuk buku yang stoknya habis; antrean dihitung dalam batas pinjaman aktif.
+function joinQueue(u, body) {
+  if (u.role === "admin") return "Admin tidak dapat mengantre buku";
+  if (!u.nim || !u.phone || !u.address)
+    return "Lengkapi NIM, telepon dan alamat di profil sebelum mengantre";
+  const book = db.books.find((b) => b.id === Number(body.bookId));
+  if (!book) return "Buku tidak ditemukan";
+  expireBookings();
+  if (book.stock > 0) return "Stok buku ini tersedia, silakan langsung pinjam";
+  const mine = db.loans.filter(
+    (x) => x.userId === u.id && AKTIF.includes(x.status),
+  );
+  if (mine.some((x) => x.bookId === book.id))
+    return "Kamu sudah meminjam atau mengantre buku ini";
+  if (mine.length >= MAKS_PINJAM_AKTIF)
+    return `Maksimal ${MAKS_PINJAM_AKTIF} pinjaman aktif, termasuk antrean`;
+  if (mine.some((x) => x.status === "Dipinjam" && x.due < today()))
+    return "Kembalikan dulu buku yang terlambat";
+  const days = Math.min(14, Math.max(1, +body.days || 7));
+  db.loans.push({
+    id: Date.now() + Math.floor(Math.random() * 1000),
+    userId: u.id,
+    bookId: book.id,
+    days,
+    date: today(),
+    due: today(days),
+    status: "Antre",
+    queuedAt: Date.now(),
+  });
+  persist();
+  return null;
+}
+
+// Aksi admin pada peminjaman dijalankan di server supaya stok selalu konsisten.
+function loanAction(u, body) {
+  if (u.role !== "admin") return "Khusus admin";
+  const l = db.loans.find((x) => x.id === Number(body.id));
+  if (!l) return "Peminjaman tidak ditemukan";
+  const b = db.books.find((x) => x.id === l.bookId);
+  const a = body.a;
+  if (a === "ok") {
+    if (l.status !== "Menunggu") return "Status sudah berubah";
+    if (!b || b.stock < 1) return "Stok buku habis";
+    b.stock--;
+    l.status = "Siap Diambil";
+    l.pickupBy = today(BATAS_AMBIL_HARI);
+  } else if (a === "no") {
+    if (l.status !== "Menunggu") return "Status sudah berubah";
+    l.status = "Ditolak";
+  } else if (a === "take") {
+    if (l.status !== "Siap Diambil") return "Status sudah berubah";
+    l.status = "Dipinjam";
+    l.date = today();
+    l.due = today(l.days || 7);
+  } else if (a === "cancel") {
+    if (l.status !== "Siap Diambil") return "Status sudah berubah";
+    l.status = "Booking Kedaluwarsa";
+    if (b) b.stock++;
+  } else if (a === "ret") {
+    if (l.status !== "Dipinjam") return "Status sudah berubah";
+    const telat = Math.max(
+      0,
+      Math.floor((new Date(today()) - new Date(l.due)) / 864e5),
+    );
+    l.fine = telat * DENDA_PER_HARI;
+    l.status = "Dikembalikan";
+    l.returned = today();
+    if (b) b.stock++;
+  } else if (a === "leave") {
+    return leaveQueue(u, body);
+  } else return "Aksi tidak dikenal";
+  promoteQueue();
+  persist();
+  return null;
+}
+
+// Keluar dari antrean (anggota pemilik, atau admin).
+function leaveQueue(u, body) {
+  const l = db.loans.find((x) => x.id === Number(body.id));
+  if (!l || l.status !== "Antre") return "Antrean tidak ditemukan";
+  if (u.role !== "admin" && l.userId !== u.id) return "Bukan antrean milikmu";
+  l.status = "Antrean Dibatalkan";
+  persist();
+  return null;
 }
 
 // ---------- Sesi ----------
@@ -591,6 +711,11 @@ function stateFor(u) {
     stats,
     pickupDays: BATAS_AMBIL_HARI,
     reviews: publicReviews(),
+    // Jumlah orang yang mengantre per buku (tanpa identitas), untuk ditampilkan di katalog.
+    queue: db.loans.reduce((m, l) => {
+      if (l.status === "Antre") m[l.bookId] = (m[l.bookId] || 0) + 1;
+      return m;
+    }, {}),
   };
   // Semua alamat di bawah ini wajib login.
   if (!u) return { ...base, users: [], loans: [], threads: [], messages: [] };
@@ -605,7 +730,13 @@ function stateFor(u) {
     ...base,
     ...threadsFor(u),
     users: [publicUser(u)],
-    loans: db.loans.filter((l) => l.userId === u.id),
+    loans: db.loans
+      .filter((l) => l.userId === u.id)
+      .map((l) =>
+        l.status === "Antre"
+          ? { ...l, queuePos: queueOf(l.bookId).indexOf(l) + 1 }
+          : l,
+      ),
   };
 }
 
@@ -667,7 +798,7 @@ function updateProfile(target, data) {
   return null;
 }
 
-const AKTIF = ["Menunggu", "Siap Diambil", "Dipinjam"];
+const AKTIF = ["Menunggu", "Siap Diambil", "Dipinjam", "Antre"];
 
 // Simpan gambar sampul base64 ke berkas fisik di folder public/covers
 function saveCoverImage(dataUrl, bookId) {
@@ -704,13 +835,38 @@ function applyChanges(u, body) {
           b.img = saveCoverImage(b.img, b.id);
         }
       }
-      db.books = body.books;
+      // Stok buku lama TIDAK diambil mentah dari browser admin (bisa basi, karena anggota juga mengubah stok
+      // lewat booking/antrean). Browser hanya mengirim selisih yang diubah admin (stockDelta).
+      db.books = body.books.map((inc) => {
+        const { stockDelta, ...b } = inc;
+        const lama = db.books.find((x) => x.id === b.id);
+        if (lama)
+          b.stock = Math.max(0, lama.stock + (Number(stockDelta) || 0));
+        else b.stock = Math.max(0, Number(b.stock) || 0);
+        return b;
+      });
     }
 
     if (Array.isArray(body.categories)) db.categories = body.categories;
-    if (Array.isArray(body.loans)) db.loans = body.loans;
+    // Data peminjaman tidak lagi ditimpa dari browser admin; perubahan status lewat /api/loan-action.
     if (Array.isArray(body.users)) {
       const keep = new Set(body.users.map((x) => x.id));
+      // Pengguna yang dihapus: kembalikan stok buku yang dipegang/dibooking, lalu hapus pinjamannya.
+      const hapus = new Set(
+        db.users
+          .filter((x) => x.role !== "admin" && !keep.has(x.id))
+          .map((x) => x.id),
+      );
+      db.loans.forEach((l) => {
+        if (
+          hapus.has(l.userId) &&
+          (l.status === "Dipinjam" || l.status === "Siap Diambil")
+        ) {
+          const b = db.books.find((x) => x.id === l.bookId);
+          if (b) b.stock++;
+        }
+      });
+      db.loans = db.loans.filter((l) => !hapus.has(l.userId));
       db.users = db.users.filter((x) => x.role === "admin" || keep.has(x.id));
       for (const inc of body.users) {
         const t = db.users.find((x) => x.id === inc.id);
@@ -970,6 +1126,16 @@ async function api(req, res, url) {
   };
   if (PESAN[url]) {
     const err = PESAN[url](u, body);
+    return err ? send(res, 400, { error: err }) : send(res, 200, stateFor(u));
+  }
+  // Antrean buku habis: masuk / keluar antrean.
+  const ANTRE = {
+    "/api/queue": joinQueue,
+    "/api/queue-leave": leaveQueue,
+    "/api/loan-action": loanAction,
+  };
+  if (ANTRE[url]) {
+    const err = ANTRE[url](u, body);
     return err ? send(res, 400, { error: err }) : send(res, 200, stateFor(u));
   }
   // Simpan perubahan data dari browser.

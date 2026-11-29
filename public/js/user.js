@@ -71,8 +71,8 @@ function catalog(fit = true) {
          (
            b,
          ) => `<div class="book"><div class="cv" ${cover(b)}>${b.img ? "" : esc(b.title)}${heartBtn(b.id)}</div><div class="in">
-     <span class="tag">${esc(b.cat)}</span><h4>${esc(b.title)}</h4>${ratingBadge(b.id)}<small>${esc(b.author)} · Stok ${b.stock}</small>
-     <div class="acts"><button class="btn sm out" onclick="detail(${b.id})">👁 Lihat Detail</button><button class="btn sm" ${b.stock < 1 ? "disabled" : ""} onclick="quickBorrow(${b.id})">📥 Pinjam</button></div></div></div>`,
+     <span class="tag">${esc(b.cat)}</span><h4>${esc(b.title)}</h4>${ratingBadge(b.id)}<small>${esc(b.author)} · ${b.stock > 0 ? "Stok " + b.stock : "Stok habis" + (antreN(b.id) ? ` · ${antreN(b.id)} antre` : "")}</small>
+     <div class="acts"><button class="btn sm out" onclick="detail(${b.id})">👁 Lihat Detail</button>${b.stock > 0 ? `<button class="btn sm" onclick="quickBorrow(${b.id})">📥 Pinjam</button>` : `<button class="btn sm out" onclick="quickBorrow(${b.id})">⏳ Antre</button>`}</div></div></div>`,
        )
        .join("") || "<p>Tidak ada buku.</p>"
    }</div>${pagHTML}</div>`;
@@ -121,7 +121,7 @@ function notifications() {
         key: l.id + ":ok",
         icon: "✅",
         cls: "ok",
-        text: `Peminjaman <b>${t}</b> berhasil dibooking. Silakan ambil di perpustakaan${l.pickupBy ? " sebelum <b>" + l.pickupBy + "</b>" : ""}.`,
+        text: `${l.fromQueue ? "Giliran antreanmu tiba! " : ""}Peminjaman <b>${t}</b> berhasil dibooking. Silakan ambil di perpustakaan${l.pickupBy ? " sebelum <b>" + l.pickupBy + "</b>" : ""}.`,
       });
       if (l.pickupBy && dayDiff(l.pickupBy) <= 1)
         out.push({
@@ -301,7 +301,7 @@ function wishlist() {
       .filter(
         (l) =>
           l.userId === me.id &&
-          ["Menunggu", "Siap Diambil", "Dipinjam"].includes(l.status),
+          ["Menunggu", "Siap Diambil", "Dipinjam", "Antre"].includes(l.status),
       )
       .map((l) => l.bookId),
   );
@@ -333,7 +333,7 @@ function borrowWishlist() {
       .filter(
         (l) =>
           l.userId === me.id &&
-          ["Menunggu", "Siap Diambil", "Dipinjam"].includes(l.status),
+          ["Menunggu", "Siap Diambil", "Dipinjam", "Antre"].includes(l.status),
       )
       .map((l) => l.bookId),
   );
@@ -466,27 +466,64 @@ function detail(id, msg) {
     `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card">
    <div class="book"><div class="cv" ${cover(b)}>${b.img ? "" : esc(b.title)}</div></div><br>
    ${msg ? `<div class="alert ${msg.startsWith("!") ? "err" : ""}">${esc(msg.replace(/^!/, ""))}</div>` : ""}
-   <h3>${esc(b.title)}</h3>${ratingBadge(b.id)}<p>Penulis: ${esc(b.author)}<br>Penerbit: ${esc(b.publisher)}<br>Tahun: ${b.year}<br>ISBN: ${esc(b.isbn)}<br>Kategori: ${esc(b.cat)}<br>Stok: ${b.stock}</p><br>
+   <h3>${esc(b.title)}</h3>${ratingBadge(b.id)}<p>Penulis: ${esc(b.author)}<br>Penerbit: ${esc(b.publisher)}<br>Tahun: ${b.year}<br>ISBN: ${esc(b.isbn)}<br>Kategori: ${esc(b.cat)}<br>Stok: ${b.stock}${b.stock < 1 ? ` (habis${antreN(b.id) ? ", " + antreN(b.id) + " orang mengantre" : ""})` : ""}</p><br>
    <h4>📝 Abstrak</h4><p class="txt">${esc(b.abstract) || "<i>Belum ada abstrak.</i>"}</p><br>
    <h4>📖 Sinopsis</h4><p class="txt">${esc(b.synopsis) || "<i>Belum ada sinopsis.</i>"}</p><br>
    <h4>⭐ Ulasan & Rating Pembaca</h4>${reviewFormHTML(b)}${reviewsHTML(b.id, true)}<br>
    <h4>📚 Rekomendasi Buku Terkait</h4>
    ${rel.length ? `<div class="rel">${rel.map((x) => `<a class="relb" onclick="detail(${x.id})"><div class="cv" ${cover(x)}>${x.img ? "" : esc(x.title)}</div><small><b>${esc(x.title)}</b><br>${esc(x.author)}</small>${ratingBadge(x.id)}</a>`).join("")}</div>` : `<p class="txt"><i>Belum ada buku terkait.</i></p>`}<br>
    <label>Lama pinjam (hari)</label><input id="days" type="number" min="1" max="14" value="7">
-   <small style="color:var(--mu)">ⓘ Buku langsung dibooking, wajib diambil dalam ${db.pickupDays} hari. Jika tidak, booking otomatis kedaluwarsa.</small><br><br>
-   <button class="btn" ${b.stock < 1 ? "disabled" : ""} onclick="borrow(${b.id})">📥 Pinjam Buku</button> <button class="btn out" onclick="toggleWish(${b.id})">${inWl(b.id) ? "💔 Hapus dari Impian" : "❤️ Simpan"}</button> <button class="btn out" onclick="askLibrarian('buku', ${b.id})">💬 Tanya Pustakawan</button> <button class="btn out" onclick="closeModal()">Tutup</button></div></div>`;
+   <small style="color:var(--mu)">ⓘ ${b.stock > 0 ? `Buku langsung dibooking, wajib diambil dalam ${db.pickupDays} hari. Jika tidak, booking otomatis kedaluwarsa.` : `Stok habis. Masuk antrean, dan saat buku tersedia kamu otomatis dibookingkan sesuai urutan.`}</small><br><br>
+   ${b.stock > 0 ? `<button class="btn" onclick="borrow(${b.id})">📥 Pinjam Buku</button>` : `<button class="btn" onclick="joinQueue(${b.id})">⏳ Masuk Antrean</button>`} <button class="btn out" onclick="toggleWish(${b.id})">${inWl(b.id) ? "💔 Hapus dari Impian" : "❤️ Simpan"}</button> <button class="btn out" onclick="askLibrarian('buku', ${b.id})">💬 Tanya Pustakawan</button> <button class="btn out" onclick="closeModal()">Tutup</button></div></div>`;
 }
 
 // Pop-up pinjam cepat dari kartu katalog: pilih lama pinjam lalu ajukan.
 function quickBorrow(id) {
   const b = db.books.find((x) => x.id === id);
   if (!b) return;
+  const habis = b.stock < 1;
   $("#modal").innerHTML =
     `<div class="modal" onclick="if(event.target===this)closeModal()"><div class="card">
-   <h3>📥 Pinjam Buku</h3><p class="txt"><b>${esc(b.title)}</b> — ${esc(b.author)}<br>Stok tersedia: ${b.stock}</p><br>
+   <h3>${habis ? "⏳ Masuk Antrean" : "📥 Pinjam Buku"}</h3><p class="txt"><b>${esc(b.title)}</b> — ${esc(b.author)}<br>${habis ? `Stok habis · ${antreN(b.id) ? antreN(b.id) + " orang sudah mengantre" : "belum ada yang mengantre"}` : "Stok tersedia: " + b.stock}</p><br>
    <label>Lama pinjam (hari)</label><input id="days" type="number" min="1" max="14" value="7">
-   <small style="color:var(--mu)">ⓘ Buku langsung dibooking, wajib diambil dalam ${db.pickupDays} hari.</small><br><br>
-   <button class="btn" onclick="borrow(${b.id})">📥 Ajukan Peminjaman</button> <button class="btn out" onclick="closeModal()">Batal</button></div></div>`;
+   <small style="color:var(--mu)">ⓘ ${habis ? `Saat buku tersedia, kamu otomatis dibookingkan sesuai urutan antrean dan wajib mengambilnya dalam ${db.pickupDays} hari.` : `Buku langsung dibooking, wajib diambil dalam ${db.pickupDays} hari.`}</small><br><br>
+   ${habis ? `<button class="btn" onclick="joinQueue(${b.id})">⏳ Masuk Antrean</button>` : `<button class="btn" onclick="borrow(${b.id})">📥 Ajukan Peminjaman</button>`} <button class="btn out" onclick="closeModal()">Batal</button></div></div>`;
+}
+
+// Jumlah orang yang sedang mengantre sebuah buku (dihitung server, tanpa identitas).
+const antreN = (id) => (db.queue || {})[id] || 0;
+
+// Masuk antrean buku yang stoknya habis. Antrean dihitung dalam batas 3 pinjaman aktif.
+async function joinQueue(id) {
+  if (!me.nim || !me.phone || !me.address) {
+    closeModal();
+    flash = "!Lengkapi NIM, telepon dan alamat di profil sebelum mengantre";
+    return go("profile");
+  }
+  const days = Math.min(14, Math.max(1, +($("#days") || {}).value || 7));
+  try {
+    db = await api("/api/queue", { bookId: id, days });
+    me = currentUser();
+    const l = db.loans.find((x) => x.bookId === id && x.status === "Antre");
+    flash = `Kamu masuk antrean${l && l.queuePos ? " ke-" + l.queuePos : ""}. Kami bookingkan otomatis saat buku tersedia.`;
+  } catch (e) {
+    flash = "!" + e.message;
+  }
+  closeModal();
+  go("borrowing");
+}
+
+// Keluar dari antrean.
+async function leaveQueue(id) {
+  if (!confirm("Keluar dari antrean buku ini?")) return;
+  try {
+    db = await api("/api/queue-leave", { id });
+    me = currentUser();
+    flash = "Kamu sudah keluar dari antrean";
+  } catch (e) {
+    flash = "!" + e.message;
+  }
+  borrowing();
 }
 
 // Booking peminjaman: wajib lengkapi profil dulu, lama pinjam 1–14 hari, status awal "Siap Diambil".
@@ -526,7 +563,10 @@ function statusTag(l) {
 const dueCell = (l) =>
   l.status === "Siap Diambil"
     ? `<small>Ambil sebelum</small><br><b>${l.pickupBy}</b>`
-    : l.status === "Menunggu" ||
+    : l.status === "Antre"
+      ? `<small>Antrean ke-</small><b>${l.queuePos || "?"}</b><br><button class="btn sm red" onclick="leaveQueue(${l.id})">Keluar Antrean</button>`
+      : l.status === "Antrean Dibatalkan" ||
+        l.status === "Menunggu" ||
         l.status === "Ditolak" ||
         l.status === "Booking Kedaluwarsa"
       ? "-"
@@ -553,7 +593,7 @@ function borrowing() {
    <div class="cards" style="margin:0 0 18px"><div class="card stat"><b>${mine.filter((l) => l.status === "Dipinjam").length}</b><span>Peminjaman Aktif</span></div>
     <div class="card stat"><b>${mine.filter(lateDays).length}</b><span>Terlambat</span></div>
     <div class="card stat"><b>${rp(mine.reduce((s, l) => s + fine(l), 0))}</b><span>Total Denda</span><a class="stat-link" onclick="askLibrarian('denda')">💬 Ada kendala denda? Tanya Pustakawan</a></div></div>
-   <div class="row"><select id="st"><option value="">Semua Status</option>${["Menunggu", "Siap Diambil", "Dipinjam", "Dikembalikan", "Ditolak", "Booking Kedaluwarsa"].map((x) => `<option ${x === st ? "selected" : ""}>${x}</option>`).join("")}</select></div>
+   <div class="row"><select id="st"><option value="">Semua Status</option>${["Siap Diambil", "Dipinjam", "Dikembalikan", "Antre", "Antrean Dibatalkan", "Booking Kedaluwarsa", "Menunggu", "Ditolak"].map((x) => `<option ${x === st ? "selected" : ""}>${x}</option>`).join("")}</select></div>
    <table><tr><th>Buku</th><th>Tanggal Pinjam</th><th>Tanggal Kembali / Batas Ambil</th><th>Status</th><th>Denda</th><th>Ulasan</th></tr>
    ${
      list
